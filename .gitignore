@@ -8,3 +8,4 @@ build/
 .claude/
 clip.webm
 sesler/*.orig.mp4
+player_stats.json

@@ -12,10 +12,12 @@ import pygame
 from .settings import (
     WIDTH, HEIGHT, WHITE, BLACK, DARK, GREY, LIGHT_GREY, YELLOW, GREEN,
     ORANGE, RED, P1_COLOR, P2_COLOR, GAME_TIME, LEVEL_TIMES, RECIPE_CARD_TIME,
-    UNSERVED_PENALTY, NO_DELIVERY_PENALTY, NO_ACTION_PENALTY, get_font,
+    WARNING_TIME, UNSERVED_PENALTY, NO_DELIVERY_PENALTY, NO_ACTION_PENALTY, get_font,
 )
-from .ui import Button, TextInput, Transition, draw_text, draw_vertical_gradient
-from .kitchen import (Kitchen, draw_ingredient, make_recipe_surface, _fit_font,
+from .ui import (Button, TextInput, Transition, AudioControls, draw_text,
+                 draw_vertical_gradient)
+from .kitchen import (Kitchen, draw_ingredient, draw_ingredient_model,
+                      make_recipe_surface, _fit_font,
                       draw_chef_preview, draw_pixel_plate)
 from .recipes import (RECIPES, INGREDIENTS, SURPRISE_PAIRS,
                       pick_random_recipe, pick_level_recipe)
@@ -715,8 +717,13 @@ class GameState(State):
         # 3 seviyenin toplam puanlari: yeni oyunda (1. seviye) sifirlanir
         if level == 1:
             self.game.totals = [0, 0]
+            # Yeni mac basladi: skor/rozet ekrani mac sonucunu TEK kez kaydetsin
+            # diye bayrak sifirlanir (mukerrer kayit onlenir).
+            self.game.match_recorded = False
 
-        self.phase = "card"           # "card" -> "play" -> "done"
+        self.phase = "warn"           # "warn" -> "card" -> "play" -> "done"
+        self.warn_t = 0.0             # tarif gelmeden onceki uyari sayaci
+        self._timelow_played = False  # 'sure azaldi' uyari sesi bir kez calsin
         self.card_t = 0.0
         self.play_t = 0.0             # oynanis suresi (periyodik tarif listesi icin)
         # Bu seviyenin oyun suresi (1. seviye 30, 2. 45, 3. 60 sn)
@@ -731,10 +738,14 @@ class GameState(State):
                                   base_color=P2_COLOR, font_size=30)
         self.quit_btn = Button("Çıkış", (WIDTH // 2, 486), size=(300, 64),
                                base_color=(180, 82, 70), font_size=32)
+        # Duraklatma menusundeki ses kontrolleri: ses kapatma + ses azaltma.
+        # 'Çıkış' butonunun altinda, ortalanmis; etiketi solda yazilir.
+        self.audio_ui = AudioControls()
+        self.audio_ui.set_position(WIDTH // 2 + 70, 530)
 
     def handle_event(self, event):
         # Sol-ust durdurma butonuna tiklayinca duraklat (tus yok)
-        if (not self.paused and self.phase in ("card", "play")
+        if (not self.paused and self.phase in ("warn", "card", "play")
                 and event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
                 and self.pause_btn.collidepoint(event.pos)):
             audio.play("button")
@@ -742,6 +753,8 @@ class GameState(State):
             return
         if self.paused:
             # duraklatma menusu etkilesimleri (oyun girisleri yok sayilir)
+            if self.audio_ui.handle_event(event):
+                return                          # ses butonu: sesi ayarla, menude kal
             if self.resume_btn.handle_event(event):
                 self.paused = False
             elif self.restart_btn.handle_event(event):
@@ -847,6 +860,16 @@ class GameState(State):
                 b.update(dt, mp)
             return
         super().update(dt)
+        if self.phase == "warn":
+            # Tarif gelmeden once: oyuncular henuz oynamaz, sadece uyari sayar.
+            self.k1.in_play = self.k2.in_play = False
+            self.warn_t += dt
+            # ocak animasyonlari aksin diye anim zamanini ilerlet
+            self.k1.anim_t += dt
+            self.k2.anim_t += dt
+            if self.warn_t >= WARNING_TIME:
+                self.phase = "card"
+            return
         if self.phase == "card":
             self.k1.in_play = self.k2.in_play = False
             self.card_t += dt
@@ -883,6 +906,10 @@ class GameState(State):
             audio.set_loop("walk", self._is_walking(self.k1) or self._is_walking(self.k2))
             audio.set_loop("cook", self.k1.cooking_now or self.k2.cooking_now)
             self.time_left -= dt
+            # Sure azalinca (sayac kirmizi olunca, yani son 10 sn) bir kez uyari sesi
+            if self.time_left <= 10 and not self._timelow_played:
+                audio.play("timelow")
+                self._timelow_played = True
             if self.time_left <= 0:
                 self.time_left = 0
                 self._finish()
@@ -1011,8 +1038,10 @@ class GameState(State):
         if self.phase == "play" and self.play_t >= 10 and (self.play_t % 10) < 5:
             self._draw_tarif_list(surface)
         self._draw_topbar(surface)
-        if self.phase in ("card", "play") and not self.paused:
+        if self.phase in ("warn", "card", "play") and not self.paused:
             self._draw_pause_button(surface)
+        if self.phase == "warn":
+            self._draw_warning(surface)
         if self.phase == "card":
             self._draw_recipe_card(surface)
         if self.paused:
@@ -1051,7 +1080,10 @@ class GameState(State):
         self.resume_btn.draw(surface)
         self.restart_btn.draw(surface)
         self.quit_btn.draw(surface)
-        draw_text(surface, "Devam etmek için 'Devam Et'e bas", 20, WIDTH // 2, 552, GREY)
+        # ses kontrolleri (kapatma + azaltma) - 'Ses' etiketiyle, butonlarin solunda
+        draw_text(surface, "Ses", 22, self.audio_ui.vol_btn.left - 20,
+                  self.audio_ui.vol_btn.centery, LIGHT_GREY, bold=True)
+        self.audio_ui.draw(surface)
 
     def _draw_tarif_list(self, surface):
         """Periyodik (5 sn) TARIF listesi - her oyuncuya AYRI: biri solda biri sagda.
@@ -1063,12 +1095,17 @@ class GameState(State):
         self._draw_tarif_panel(surface, "right")
 
     def _draw_tarif_panel(self, surface, side):
-        """Tek bir saydam tarif panelini ekran kenarina yaslayarak cizer."""
+        """Tek bir saydam tarif panelini ekran kenarina yaslayarak cizer.
+
+        Kucuk yazilar okunamadigi icin her satirda malzeme ADI yerine artik
+        IKONU ve yanina MIKTARI (adet/olcu) yazilir; bu sayede oyuncu malzemeyi
+        ikonundan taniyip kac adet/ne kadar gerektigini hizlica okuyabilir.
+        """
         r = self.recipe
         ings = r.ingredients
-        line_h = 21
-        pw = 320
-        ph = 58 + len(ings) * line_h + 8
+        line_h = 32
+        pw = 300
+        ph = 60 + len(ings) * line_h + 8
         panel = pygame.Rect(0, 0, pw, ph)
         margin = 12
         # Her periyotta panel kendi kenarindan kayarak gelir. Konumu sadece
@@ -1093,18 +1130,24 @@ class GameState(State):
         draw_text(surface, f"{remain} sn", 15, panel.right - 22, panel.top + 12,
                   (232, 232, 238), bold=True)
 
-        # malzemeler + miktarlar (ortalanmis tek sutun)
+        # malzemeler: her satirda once "N x", sonra IKON. Isim ve birim yazilmaz.
         draw_text(surface, "Malzemeler", 15, panel.centerx, panel.top + 36,
                   (250, 215, 110), bold=True)
-        top = panel.top + 52
+        top = panel.top + 60
+        text_x = panel.left + 20
         for i, nm in enumerate(ings):
-            line = f"{r.amount_text(nm)} {r.display_name(nm)}"
-            f = _fit_font(line, pw - 24, 16, 11, bold=True)
-            t = f.render(line, False, WHITE)
-            tr = t.get_rect(center=(panel.centerx, top + i * line_h))
-            shadow = f.render(line, False, (12, 12, 18))
-            surface.blit(shadow, tr.move(1, 1))
+            cy = top + i * line_h
+            # 1) once MIKTAR -> "1 x" / "0.5 x" (birim degil, 'x' ile; yarim 0.5 yazilir)
+            q = r.amount_of(nm)
+            qn = str(int(q)) if float(q).is_integer() else str(q)
+            amt = f"{qn} x"
+            f = _fit_font(amt, pw - 80, 26, 16, bold=True)
+            t = f.render(amt, False, WHITE)
+            tr = t.get_rect(midleft=(text_x, cy))
+            surface.blit(f.render(amt, False, (12, 12, 18)), tr.move(1, 1))
             surface.blit(t, tr)
+            # 2) sonra IKON - miktarin hemen sagina (markettekiyle ayni model)
+            draw_ingredient_model(surface, nm, tr.right + 20, cy, 14)
 
     def _draw_topbar(self, surface):
         # Modern, yuksek kontrastli ust HUD. Tum veriler eskisiyle aynidir.
@@ -1168,6 +1211,52 @@ class GameState(State):
         rect.y += int(math.sin(self.t * 2) * 4)   # hafif salinim
         surface.blit(scaled, rect)
 
+    def _draw_warning(self, surface):
+        """Tarif gelmeden once 5 sn boyunca gosterilen DIKKAT uyarisi.
+
+        Oyunculara tarifin yalnizca 5 saniye gosterilecegini ve dikkatle
+        bakmalari gerektigini hatirlatir.
+        """
+        # karartma (tarif kartindan biraz daha koyu, dikkat cekici)
+        ov = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        ov.fill((0, 0, 0, 175))
+        surface.blit(ov, (0, 0))
+
+        # acilis animasyonu (pop)
+        intro = ease_out_back(min(1.0, self.warn_t / 0.4), overshoot=1.1)
+        if intro <= 0.02:
+            return
+
+        remain = max(1, int(math.ceil(WARNING_TIME - self.warn_t)))
+        cx = WIDTH // 2
+
+        # panel
+        pw, ph = 760, 320
+        panel = pygame.Rect(0, 0, int(pw * intro), int(ph * intro))
+        panel.center = (cx, HEIGHT // 2)
+        s = pygame.Surface(panel.size, pygame.SRCALPHA)
+        s.fill((22, 18, 24, 245))
+        surface.blit(s, panel.topleft)
+        # yanip sonen kirmizi kenarlik (dikkat)
+        pulse = 0.5 + 0.5 * math.sin(self.t * 6)
+        border = (int(200 + 55 * pulse), int(70 + 40 * pulse), 60)
+        pygame.draw.rect(surface, border, panel, 4, border_radius=20)
+
+        if intro < 0.6:
+            return  # panel acilirken yazilari henuz cizme
+
+        cy = panel.centery
+        draw_text(surface, "!  DİKKAT  !", 64, cx, cy - 96, (250, 205, 80), bold=True)
+        draw_text(surface, "Tarif birazdan EKRANA GELECEK", 38, cx, cy - 30,
+                  WHITE, bold=True)
+        draw_text(surface, "ve yalnızca 5 saniye gösterilecek!", 34, cx, cy + 12,
+                  (250, 150, 70), bold=True)
+        draw_text(surface, "Hazır olun ve tarife DİKKATLE bakın.", 28, cx, cy + 58,
+                  LIGHT_GREY)
+        # geri sayim
+        draw_text(surface, f"{remain}", 56, cx, panel.bottom + 44,
+                  (250, 205, 80), bold=True)
+
 
 # ----------------------------------------------------------------------------
 # 4) Sonuc ekrani
@@ -1186,6 +1275,15 @@ class ResultState(State):
         self.results = results
         self.level = level
         self.names = names or [r["name"] for r in results]
+        # Bu BOLUMUN (seviyenin) kazanani: bu seviyede daha yuksek puan alan oyuncu.
+        # Esitlik varsa berabere (None). Her bolum sonunda ekranda gosterilir.
+        self.level_winner_idx = None
+        if len(self.results) >= 2:
+            s0, s1 = self.results[0]["score"], self.results[1]["score"]
+            if s0 > s1:
+                self.level_winner_idx = 0
+            elif s1 > s0:
+                self.level_winner_idx = 1
         self.next_level = level + 1
         self.advancing = level < 3           # 1->2->3 otomatik gecer; 3'te buton
         self.effect_t = None                 # 'N. Seviye' efekti zamanlayici
@@ -1228,28 +1326,50 @@ class ResultState(State):
     # --- cizim ---
     def draw(self, surface):
         draw_vertical_gradient(surface, (0, 0, WIDTH, HEIGHT), (45, 35, 30), (25, 20, 18))
-        draw_text(surface, f"{chef_for_level(self.level)}'in Puanları", 60,
-                  WIDTH // 2, 52, WHITE, bold=True)
-        draw_text(surface, f"Seviye {self.level} değerlendirmesi", 26, WIDTH // 2, 96,
+        draw_text(surface, f"{chef_for_level(self.level)}'in Puanları", 56,
+                  WIDTH // 2, 44, WHITE, bold=True)
+        draw_text(surface, f"Seviye {self.level} değerlendirmesi", 24, WIDTH // 2, 84,
                   LIGHT_GREY)
+        # Bu bolumun kazanani (her bolum sonunda kim kazandi belirgin yazilir)
+        if self.level_winner_idx is not None:
+            wn = self.results[self.level_winner_idx]
+            draw_text(surface, f"Bu Bölümün Kazananı: {wn['name']}!", 32,
+                      WIDTH // 2, 118, wn["color"], bold=True)
+        else:
+            draw_text(surface, "Bu Bölüm Berabere!", 32, WIDTH // 2, 118,
+                      YELLOW, bold=True)
 
-        panels = [pygame.Rect(70, 140, 540, 470), pygame.Rect(WIDTH - 610, 140, 540, 470)]
-        for res, panel in zip(self.results, panels):
-            self._draw_player_panel(surface, panel, res)
+        panels = [pygame.Rect(70, 146, 540, 464), pygame.Rect(WIDTH - 610, 146, 540, 464)]
+        for i, (res, panel) in enumerate(zip(self.results, panels)):
+            self._draw_player_panel(surface, panel, res,
+                                    is_winner=(i == self.level_winner_idx))
 
         if self.next_btn:
             self.next_btn.draw(surface)
         if self.effect_t is not None:
             self._draw_level_effect(surface)
 
-    def _draw_player_panel(self, surface, panel, res):
+    def _draw_player_panel(self, surface, panel, res, is_winner=False):
         s = pygame.Surface(panel.size, pygame.SRCALPHA)
         s.fill((22, 20, 26, 215))
         surface.blit(s, panel.topleft)
-        pygame.draw.rect(surface, res["color"], panel, 4, border_radius=16)
+        # Kazanan panelin cercevesi altin ve kalin olur (belirgin gosterim)
+        border_col = (245, 205, 90) if is_winner else res["color"]
+        pygame.draw.rect(surface, border_col, panel, 5 if is_winner else 4,
+                         border_radius=16)
 
         draw_text(surface, res["name"], 36, panel.centerx, panel.top + 30,
                   res["color"], bold=True)
+
+        # Bu bolumu kazanan oyuncunun panelinin ust kenarinda altin 'KAZANAN' rozeti
+        if is_winner:
+            bf = get_font(22, True)
+            bi = bf.render("★ KAZANAN ★", True, (45, 32, 10))
+            br = bi.get_rect(center=(panel.centerx, panel.top))
+            bg = br.inflate(22, 12)
+            pygame.draw.rect(surface, (245, 205, 90), bg, border_radius=11)
+            pygame.draw.rect(surface, (170, 120, 30), bg, 2, border_radius=11)
+            surface.blit(bi, br)
 
         # servis edilen yemekler (kucuk tabaklar, animasyonlu)
         dishes = res["served"]
@@ -1350,16 +1470,56 @@ class FinalRankingState(State):
         self.tie = self.ranking[0]["total"] == self.ranking[1]["total"]
         self.confetti = []
         self._burst = False
-        self.replay_btn = Button("Tekrar Oyna", (WIDTH // 2 - 175, HEIGHT - 56),
-                                 size=(300, 70), base_color=GREEN, font_size=32)
-        self.exit_btn = Button("Çıkış", (WIDTH // 2 + 175, HEIGHT - 56),
-                               size=(300, 70), base_color=(180, 82, 70), font_size=32)
+        # Alt sirada 3 buton: Tekrar Oyna | Skor & Rozetler | Çıkış
+        self.replay_btn = Button("Tekrar Oyna", (WIDTH // 2 - 330, HEIGHT - 56),
+                                 size=(290, 70), base_color=GREEN, font_size=30)
+        self.badges_btn = Button("Skor & Rozetler", (WIDTH // 2, HEIGHT - 56),
+                                 size=(320, 70), base_color=P2_COLOR, font_size=29)
+        self.exit_btn = Button("Çıkış", (WIDTH // 2 + 330, HEIGHT - 56),
+                               size=(290, 70), base_color=(180, 82, 70), font_size=30)
+
+        # --- Mac sonucunu offline istatistige TEK kez kaydet ---
+        # (Beraberlikte kaydedilmez; mukerrer kayit 'match_recorded' ile onlenir.)
+        if not self.tie and not getattr(self.game, "match_recorded", False):
+            try:
+                from .player_stats import record_match_result
+                record_match_result(self.winner["name"], self.ranking[1]["name"])
+            except Exception as e:
+                print(f"[score] mac kaydi atlandi: {e}")
+        self.game.match_recorded = True
 
     def handle_event(self, event):
-        if self.replay_btn.handle_event(event):
+        if self.badges_btn.handle_event(event):
+            self._open_score_badges()
+        elif self.replay_btn.handle_event(event):
             self._replay()
         elif self.exit_btn.handle_event(event):
             pygame.event.post(pygame.event.Event(pygame.QUIT))
+        elif event.type == pygame.KEYDOWN and event.key in (
+                pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+            self._open_score_badges()
+
+    def _open_score_badges(self):
+        """Kazanan ekranindan SONRA araya eklenen 'Skor Tablosu & Rozetler'
+        ekranini acar. DEVAM, eski final-sonrasi hedefe (Tekrar Oyna -> ana
+        giris) gider; GERI bu kazanan ekranina doner.
+        """
+        from .score_badges_screen import ScoreBadgesScreen
+        names = [self.players[0]["name"], self.players[1]["name"]]
+        if self.tie:
+            wn = ln = wscore = None
+        else:
+            wn = self.winner["name"]
+            ln = self.ranking[1]["name"]
+            wscore = self.winner["total"]
+        genders = getattr(self.game, "genders", ("female", "male"))
+        self.game.change(lambda: ScoreBadgesScreen(
+            self.game, names[0], names[1],
+            winner_name=wn, loser_name=ln, winner_score=wscore, genders=genders,
+            on_back=lambda: self.game.change(
+                lambda: FinalRankingState(self.game, names)),
+            on_continue=self._replay,
+        ))
 
     def _replay(self):
         # Oyun tamamen en basa doner (madde 33)
@@ -1371,6 +1531,7 @@ class FinalRankingState(State):
         super().update(dt)
         mp = pygame.mouse.get_pos()
         self.replay_btn.update(dt, mp)
+        self.badges_btn.update(dt, mp)
         self.exit_btn.update(dt, mp)
         if self.t > 0.4 and not self._burst:    # kazanan aciklaninca konfeti (madde 31)
             self._burst = True
@@ -1435,6 +1596,7 @@ class FinalRankingState(State):
             surface.blit(srf, srf.get_rect(center=(int(c["x"]), int(c["y"]))))
 
         self.replay_btn.draw(surface)
+        self.badges_btn.draw(surface)
         self.exit_btn.draw(surface)
 
     def _draw_gold_hat(self, surface, cx, cy):

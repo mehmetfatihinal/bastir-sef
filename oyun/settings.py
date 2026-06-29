@@ -11,6 +11,7 @@ FPS = 60
 TITLE = "Mutfak Yarisi"
 
 # --- Oyun kurallari ---
+WARNING_TIME = 5.0         # tarif gelmeden once gosterilen uyari suresi (saniye)
 RECIPE_CARD_TIME = 5.0     # tarif kagidi ekranda kalma suresi (saniye)
 GAME_TIME = 90.0           # varsayilan oyun suresi (tanimsiz seviyeler icin yedek)
 # Seviyeye ozel oyun sureleri (saniye). Her seviyenin sayaci kendi suresinden baslar.

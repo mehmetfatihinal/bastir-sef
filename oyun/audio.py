@@ -33,6 +33,7 @@ _FILES = {
     "slip":    "kayma-sesi.jpeg",                   # yagda kayma
     "button":  "buton-sesi.jpeg",                   # menu/buton tiklamasi
     "panhit":  "tava-ile-vurma.jpeg",               # tava ile rakibe carpma
+    "timelow": "sure-sesi.jpeg",                     # sure azalinca (sayac kirmizi) uyari
 }
 
 # arka plan muzigi (mixer.music ile akis - tek kanal)
@@ -41,7 +42,7 @@ _MUSIC_FILE = "oyun-muzigi.jpeg"
 # goreli ses seviyeleri (surekli sesler daha kisik)
 _VOL = {
     "walk": 0.30, "pickup": 0.6, "correct": 0.7, "wrong": 0.8,
-    "cook": 0.45, "slip": 0.9, "button": 0.6, "panhit": 0.85,
+    "cook": 0.45, "slip": 0.9, "button": 0.6, "panhit": 0.85, "timelow": 0.9,
 }
 
 _enabled = False
@@ -50,6 +51,12 @@ _loop_channels = {}   # anahtar -> Channel
 _loop_state = {}      # anahtar -> bool (su an caliyor mu)
 _music_ok = False     # muzik dosyasi yuklendi mi
 _music_started = False
+
+# --- ana ses seviyesi / sessize alma ---
+_master = 1.0         # 0.0 - 1.0 arasi genel ses carpani (ses azaltma butonu)
+_muted = False        # tamamen sessiz mi (ses kapatma butonu)
+_music_base = 0.25    # muzigin temel seviyesi (master ile carpilir)
+VOL_STEP = 0.25       # 'ses azaltma' butonunun her basista dustugu kademe
 
 
 def _find(fname):
@@ -92,6 +99,68 @@ def init():
         except Exception:
             _music_ok = False
     _enabled = bool(_sounds) or _music_ok
+    _apply_volumes()
+
+
+# --- ana ses seviyesi / sessize alma ---
+def _factor():
+    """Tum seslere uygulanacak genel carpan (sessizse 0)."""
+    return 0.0 if _muted else _master
+
+
+def _apply_volumes():
+    """Master/mute degerini tum seslere ve muzige uygular."""
+    fac = _factor()
+    for key, s in _sounds.items():
+        v = _VOL.get(key, 1.0) * fac
+        try:
+            s.set_volume(v)
+        except Exception:
+            pass
+        ch = _loop_channels.get(key)
+        if ch is not None and _loop_state.get(key):
+            try:
+                ch.set_volume(v)
+            except Exception:
+                pass
+    if _music_ok:
+        try:
+            pygame.mixer.music.set_volume(_music_base * fac)
+        except Exception:
+            pass
+
+
+def toggle_mute():
+    """Sesi tamamen kapatir/acar (ses kapatma butonu). Yeni durumu dondurur."""
+    global _muted
+    _muted = not _muted
+    _apply_volumes()
+    return _muted
+
+
+def is_muted():
+    return _muted
+
+
+def get_volume():
+    """Genel ses seviyesi (0.0 - 1.0)."""
+    return _master
+
+
+def volume_down(step=VOL_STEP):
+    """Sesi bir kademe azaltir (ses azaltma butonu).
+
+    En alta (0) inince bir sonraki basista tekrar tam sese doner; boylece tek
+    butonla sesi hem kisip hem geri acabilirsiniz. Sessizdeyse once sesi acar.
+    """
+    global _master, _muted
+    _muted = False
+    _master = round(_master - step, 3)
+    if _master < -1e-6:
+        _master = 1.0
+    _master = max(0.0, min(1.0, _master))
+    _apply_volumes()
+    return _master
 
 
 def play(key):
@@ -140,11 +209,12 @@ def stop_all_loops():
 # --- arka plan muzigi ---
 def start_music(volume=0.25):
     """Arka plan muzigini bir kez baslatir (sonsuz dongu, kisik seviye)."""
-    global _music_started
+    global _music_started, _music_base
+    _music_base = volume
     if not _music_ok or _music_started:
         return
     try:
-        pygame.mixer.music.set_volume(volume)
+        pygame.mixer.music.set_volume(_music_base * _factor())
         pygame.mixer.music.play(-1)
         _music_started = True
     except Exception:

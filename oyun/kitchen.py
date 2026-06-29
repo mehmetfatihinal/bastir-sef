@@ -671,6 +671,40 @@ def _shade(color, f):
     return tuple(min(255, int(c + (255 - c) * (f - 1))) for c in color)
 
 
+def draw_star(surface, cx, cy, r, rot=0.0, color=(255, 215, 70),
+              outline=(180, 120, 20)):
+    """5 koseli pixel-art yildiz cizer (sersemletme/yildiz efekti icin)."""
+    pts = []
+    for i in range(10):
+        ang = rot - math.pi / 2 + i * math.pi / 5
+        rad = r if i % 2 == 0 else r * 0.44
+        pts.append((cx + math.cos(ang) * rad, cy + math.sin(ang) * rad))
+    pygame.draw.polygon(surface, color, pts)
+    pygame.draw.polygon(surface, outline, pts, 1)
+
+
+def draw_stun_stars(surface, cx, cy, t, n=5, radius=28):
+    """Kafanin etrafinda donen, parildayan yildizlardan olusan sersemletme efekti.
+
+    cx, cy: yildiz halkasinin merkezi (kafanin biraz ustu). t: zaman/animasyon
+    fazi. Halka egiktir (yatay genis, dikey dar) ki kafanin etrafinda donuyormus
+    gibi dursun; ondeki yildizlar buyur, arkadakiler kuculur.
+    """
+    order = []
+    for i in range(n):
+        ang = t * 4.6 + i * (math.tau / n)
+        depth = (math.sin(ang) + 1) * 0.5            # 0=arka, 1=on
+        order.append((depth, ang, i))
+    # arkadakiler once cizilsin (derinlik hissi)
+    for depth, ang, i in sorted(order):
+        ox = math.cos(ang) * radius
+        oy = math.sin(ang) * (radius * 0.34)
+        twinkle = 0.82 + 0.24 * math.sin(t * 9 + i * 1.7)
+        r = (4.0 + depth * 3.4) * twinkle
+        col = (255, 232, 120) if i % 2 == 0 else (255, 255, 255)
+        draw_star(surface, cx + ox, cy + oy, r, rot=t * 5 + i, color=col)
+
+
 class Player:
     """Yarismaci sef karakteri (top-down 3/4 gorunum, insansi).
 
@@ -844,15 +878,14 @@ class Player:
         surface.blit(s2, bg)
         surface.blit(img, bgr)
 
-        # bloke gostergesi (tava ile vurulunca): donen yildizlar + 'Bloke!'
+        # Sersemletme efekti (tava ile vurulunca): kafanin etrafinda donen,
+        # parildayan yildizlar + 'Sersem!' etiketi. block_timer surdukce gosterilir.
         if self.block_timer > 0:
-            for i in range(3):
-                ang = self.bob * 5 + i * (math.tau / 3)
-                sx = int(cx + math.cos(ang) * 24)
-                sy = int(head_top - 4 + math.sin(ang) * 5)
-                pygame.draw.circle(surface, (255, 215, 70), (sx, sy), 4)
-            bi = get_font(20, True).render("Bloke!", True, (255, 210, 80))
-            br = bi.get_rect(center=(cx, head_top - 20))
+            # hafif sersem sallanma: kafanin biraz ustunde yildiz halkasi
+            wobble = math.sin(self.bob * 7) * 2
+            draw_stun_stars(surface, cx + wobble, head_top - 12, self.bob)
+            bi = get_font(20, True).render("Sersem!", True, (255, 210, 80))
+            br = bi.get_rect(center=(cx, head_top - 30))
             bgp = br.inflate(12, 6)
             sb = pygame.Surface(bgp.size, pygame.SRCALPHA)
             sb.fill((0, 0, 0, 150))
@@ -1592,21 +1625,26 @@ class Kitchen:
             pygame.draw.line(surface, col, (a.right - 3, a.top), (a.right - 3, a.bottom), 6)
 
     def _draw_counters(self, surface):
-        # ust tezgah (mutfak masasi) - kutu siralari uzerine otursun diye genis
+        # Market masasi (ahsap tabla + uzerine serili kirmizi-beyaz damali sofra
+        # bezi). Urun kutulari bu masanin uzerine otursun diye genis tutulur.
         top = pygame.Rect(self.area.x + 20, self.area.top + 34, self.area.width - 40, 196)
-        # Koyu arka panel urunleri one cikarir; yatay/dusey sert cizgiler sprite
-        # paketinin siyah konturlu pixel dilini mutfaga tasir.
-        pygame.draw.rect(surface, (74, 49, 42), top.move(0, 5), border_radius=7)
-        pygame.draw.rect(surface, (137, 86, 58), top, border_radius=7)
-        pygame.draw.rect(surface, (78, 51, 43), top, 4, border_radius=7)
-        pygame.draw.rect(surface, (205, 137, 82),
-                         (top.x + 5, top.y + 5, top.width - 10, 7))
-        for x in range(top.x + 72, top.right, 74):
-            pygame.draw.line(surface, (108, 68, 50), (x, top.y + 12),
-                             (x, top.bottom - 5), 2)
-        for x in range(top.x + 34, top.right, 92):
-            pygame.draw.rect(surface, (222, 164, 96),
-                             (x, top.bottom - 11, 4, 4))
+        # Masa ayaklari (tablanin altindan, kose kenarlarda gorunsun)
+        self._draw_table_legs(surface, top, lw=20, lh=28, inset=30)
+        # 1) Ahsap masa govdesi: golge + tabla + koyu kontur (masa hissi)
+        pygame.draw.rect(surface, (58, 38, 30), top.move(0, 7), border_radius=9)
+        pygame.draw.rect(surface, (126, 82, 52), top, border_radius=9)
+        pygame.draw.rect(surface, (72, 47, 37), top, 4, border_radius=9)
+        # Tablanin alt kenari: ahsap kalsin ki kenar/masa kalinligi gorunsun;
+        # uzerine yatay ahsap damarlari isle.
+        for yy in range(top.bottom - 24, top.bottom - 4, 7):
+            pygame.draw.line(surface, (104, 66, 44), (top.left + 9, yy),
+                             (top.right - 9, yy), 2)
+        pygame.draw.rect(surface, (170, 116, 72),
+                         (top.x + 6, top.y + 5, top.width - 12, 5))
+        # 2) Kirmizi-beyaz damali (gingham) sofra bezi: tablanin uzerine serili,
+        # alt kenari fistolu (sarkmis) gorunsun diye masa kenari altta acikta kalir.
+        cloth = pygame.Rect(top.left + 7, top.top + 6, top.width - 14, top.height - 30)
+        self._draw_checkered_cloth(surface, cloth)
         # market basligi: "<Ad>'in Marketi" - market alaninin ustunde, ortalanmis,
         # buyuk ve belirgin (beyaz degil; oyuncu vurgu rengi + golge ile okunakli).
         title = market_title(self.player.name)
@@ -1621,6 +1659,70 @@ class Kitchen:
         bright = tuple(min(255, c + 52) for c in self.accent)
         surface.blit(f.render(title, True, (8, 8, 12)), rect.move(2, 2))
         surface.blit(f.render(title, True, bright), rect)
+
+    def _draw_table_legs(self, surface, rect, lw=18, lh=24, inset=18):
+        """Masanin on iki ayagini cizer (sol ve sag alt kose).
+
+        Tabla cizilmeden ONCE cagrilmali; boylece ayaklarin ust kismi masanin
+        altinda kalir ve ayaklar tablanin altindan disari uzaniyormus gibi durur.
+        """
+        for lx in (rect.left + inset, rect.right - inset - lw):
+            leg = pygame.Rect(lx, rect.bottom - 6, lw, lh)
+            pygame.draw.rect(surface, (38, 25, 19), leg.move(2, 3), border_radius=3)  # golge
+            pygame.draw.rect(surface, (96, 62, 42), leg, border_radius=3)             # ahsap
+            pygame.draw.rect(surface, (58, 38, 28), leg, 2, border_radius=3)          # kontur
+            pygame.draw.line(surface, (140, 94, 60), (leg.left + 4, leg.top + 4),
+                             (leg.left + 4, leg.bottom - 5), 2)                       # ic isik
+
+    def _draw_checkered_cloth(self, surface, rect, cell=18):
+        """Kirmizi-beyaz damali (gingham) sofra bezi cizer.
+
+        Gercek piknik ortusu gibi 3 tonlu gingham: beyaz/krem zemin uzerine yari
+        saydam kirmizi dikey ve yatay bantlar bindirilir; bantlarin kesistigi
+        yerler koyu kirmizi, tek bant olan yerler acik kirmizi, hicbiri olmayan
+        yerler beyaz kalir. Alt kenar fistolu (yarim daire sarkmalar) yapilarak
+        masaya serili bir ortu izlenimi verilir.
+        """
+        red = (210, 55, 50)
+        sc_r = 9                                  # alt kenar fisto (sarkma) yaricapi
+        cloth = pygame.Surface(rect.size, pygame.SRCALPHA)
+        cloth.fill((250, 248, 243))               # beyaz/krem zemin
+        # dikey kirmizi bantlar (bir atla bir)
+        vband = pygame.Surface((cell, rect.height), pygame.SRCALPHA)
+        vband.fill((*red, 115))
+        for i, x in enumerate(range(0, rect.width, cell)):
+            if i % 2 == 0:
+                cloth.blit(vband, (x, 0))
+        # yatay kirmizi bantlar (kesisimde koyulasir -> gingham)
+        hband = pygame.Surface((rect.width, cell), pygame.SRCALPHA)
+        hband.fill((*red, 115))
+        for j, y in enumerate(range(0, rect.height, cell)):
+            if j % 2 == 0:
+                cloth.blit(hband, (0, y))
+        # ince beyaz dokuma cizgileri (kumas hissi)
+        for x in range(0, rect.width, cell):
+            pygame.draw.line(cloth, (255, 255, 255, 38), (x, 0), (x, rect.height))
+        for y in range(0, rect.height, cell):
+            pygame.draw.line(cloth, (255, 255, 255, 38), (0, y), (rect.width, y))
+        # Maske: ust koseler yuvarlak, alt kenar fistolu (yarim daireler).
+        mask = pygame.Surface(rect.size, pygame.SRCALPHA)
+        body_h = rect.height - sc_r
+        pygame.draw.rect(mask, (255, 255, 255, 255), (0, 0, rect.width, body_h),
+                         border_top_left_radius=10, border_top_right_radius=10)
+        for cxp in range(sc_r, rect.width, sc_r * 2):
+            pygame.draw.circle(mask, (255, 255, 255, 255), (cxp, body_h), sc_r)
+        cloth.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+        surface.blit(cloth, rect.topleft)
+        # ust kenar parlak seridi + fisto alt golgesi (hacim hissi)
+        pygame.draw.line(surface, (255, 255, 255, 150),
+                         (rect.left + 10, rect.top + 2),
+                         (rect.right - 10, rect.top + 2), 2)
+        for cxp in range(sc_r, rect.width, sc_r * 2):
+            pygame.draw.arc(surface, (150, 32, 30),
+                            pygame.Rect(rect.left + cxp - sc_r,
+                                        rect.top + body_h - sc_r,
+                                        sc_r * 2, sc_r * 2),
+                            math.pi, math.tau, 2)
 
     def _draw_bin(self, surface, b):
         bx, by = b["pos"]
@@ -1755,24 +1857,41 @@ class Kitchen:
             pygame.draw.rect(glow, (*self.accent, int(42 + pulse * 44)),
                              glow.get_rect(), 5, border_radius=17)
             surface.blit(glow, (table.x - 12, table.y - 12))
+        # Masa ayaklari (tablanin altindan gorunsun)
+        self._draw_table_legs(surface, table, lw=16, lh=22, inset=16)
+        # Ahsap masa govdesi
         pygame.draw.rect(surface, (64, 42, 36), table.move(0, 5), border_radius=6)
         pygame.draw.rect(surface, (124, 78, 50), table, border_radius=6)
         pygame.draw.rect(surface, (52, 35, 32), table, 3, border_radius=6)
-        pygame.draw.line(surface, (210, 140, 78),
-                         (table.left + 8, table.top + 6),
-                         (table.right - 8, table.top + 6), 3)
-        for x in range(table.left + 44, table.right, 48):
-            pygame.draw.line(surface, (88, 55, 43), (x, table.top + 9),
-                             (x, table.bottom - 5), 2)
+        # alt kenarda ahsap damar (masa kenari/kalinligi gorunsun)
+        for yy in range(table.bottom - 11, table.bottom - 3, 4):
+            pygame.draw.line(surface, (96, 60, 42), (table.left + 9, yy),
+                             (table.right - 9, yy), 1)
+        # Kirmizi-beyaz damali sofra bezi: market masasiyla ayni ortu, serili
+        cloth = pygame.Rect(table.left + 6, table.top + 5,
+                            table.width - 12, table.height - 15)
+        self._draw_checkered_cloth(surface, cloth, cell=16)
+        # tabak ortunun uzerine konur
         draw_pixel_plate(surface, sx, sy, 76)
         # Yakindayken tabak uzerinden gecen kucuk parilti servis noktasini anlatir.
         if near:
             glint_x = sx - 24 + int(48 * pulse)
             pygame.draw.line(surface, (255, 255, 255),
                              (glint_x - 4, sy - 9), (glint_x + 4, sy + 1), 2)
-        label_col = tuple(min(255, c + 50) for c in self.accent) if near else WHITE
-        lbl = get_font(20, True).render("SERVIS", True, label_col)
-        surface.blit(lbl, lbl.get_rect(center=(sx, sy - 40 - (1 if near else 0))))
+        # "SERVIS" yazisi: cerceve yok. Beyaz harfler, kenarlari siyah (outline)
+        # ve altinda siyah golge -> her zemin uzerinde sade ama net gorunur.
+        f = get_font(20, True)
+        black = f.render("SERVIS", True, (0, 0, 0))
+        white = f.render("SERVIS", True, WHITE)
+        lr = white.get_rect(center=(sx, sy - 42 - (1 if near else 0)))
+        # golge (biraz asagi-saga kaydirilmis siyah kopya)
+        surface.blit(black, lr.move(2, 3))
+        # siyah kenarlik: harfleri 8 yone tasiyarak konturla
+        for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 2),
+                       (-2, -2), (2, -2), (-2, 2), (2, 2)):
+            surface.blit(black, lr.move(dx, dy))
+        # beyaz yazi en uste
+        surface.blit(white, lr)
 
     def _draw_prompts(self, surface):
         """Yakindaki etkilesim icin ipucu balonu."""

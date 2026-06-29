@@ -219,6 +219,97 @@ class Transition:
             pygame.draw.rect(surface, BLACK, (0, HEIGHT - band, WIDTH, band))
 
 
+class AudioControls:
+    """Her ekranda sag-ust kosede duran ses kontrolleri.
+
+    Iki kucuk buton: SES KAPATMA (mute, ac/kapa) ve SES AZALTMA (her basista bir
+    kademe kisar; en altta tek basista tekrar tam sese doner). Tum ekranlarda
+    ayni yerde durur ve oyun yoneticisi (Game) tarafindan cizilip islenir.
+    """
+
+    SIZE = 38
+    GAP = 8
+
+    def __init__(self):
+        x2 = WIDTH - 10 - self.SIZE                 # en sagdaki buton (mute)
+        x1 = x2 - self.GAP - self.SIZE              # solundaki buton (azalt)
+        y = 8
+        self.vol_btn = pygame.Rect(x1, y, self.SIZE, self.SIZE)
+        self.mute_btn = pygame.Rect(x2, y, self.SIZE, self.SIZE)
+
+    def set_position(self, x_right, y_top):
+        """Butonlari verilen sag-ust kosesine yerlestirir (mute en sagda)."""
+        self.mute_btn = pygame.Rect(x_right - self.SIZE, y_top, self.SIZE, self.SIZE)
+        self.vol_btn = pygame.Rect(self.mute_btn.left - self.GAP - self.SIZE, y_top,
+                                   self.SIZE, self.SIZE)
+
+    def handle_event(self, event):
+        """Bir butona tiklandiysa ilgili islemi yapar ve True dondurur."""
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.mute_btn.collidepoint(event.pos):
+                audio.toggle_mute()
+                return True
+            if self.vol_btn.collidepoint(event.pos):
+                audio.volume_down()
+                return True
+        return False
+
+    def _panel(self, surface, rect, mp):
+        hover = rect.collidepoint(mp)
+        sh = pygame.Surface((rect.width, rect.height), pygame.SRCALPHA)
+        pygame.draw.rect(sh, (0, 0, 0, 90), sh.get_rect().move(0, 0), border_radius=10)
+        surface.blit(sh, (rect.x, rect.y + 3))
+        pygame.draw.rect(surface, (52, 56, 70) if hover else (34, 36, 48), rect,
+                         border_radius=10)
+        pygame.draw.rect(surface, (232, 180, 80) if hover else (96, 100, 116), rect,
+                         2, border_radius=10)
+        return hover
+
+    def _speaker(self, surface, cx, cy, waves, muted, color):
+        # hoparlor govdesi + konisi
+        pygame.draw.rect(surface, color, (cx - 10, cy - 5, 6, 10))
+        pygame.draw.polygon(surface, color,
+                            [(cx - 4, cy - 5), (cx + 1, cy - 10),
+                             (cx + 1, cy + 10), (cx - 4, cy + 5)])
+        if muted:
+            pygame.draw.line(surface, (232, 72, 60), (cx + 4, cy - 9),
+                             (cx + 14, cy + 9), 3)
+        else:
+            for i in range(waves):
+                r = 5 + i * 4
+                pygame.draw.arc(surface, color,
+                                pygame.Rect(cx + 1 - r, cy - r, r * 2, r * 2),
+                                -0.6, 0.6, 2)
+
+    def draw(self, surface):
+        mp = pygame.mouse.get_pos()
+        muted = audio.is_muted()
+        vol = audio.get_volume()
+
+        # 1) SES AZALTMA butonu: mevcut seviyeye gore dalga + '-' isareti
+        self._panel(surface, self.vol_btn, mp)
+        r = self.vol_btn
+        waves = 0 if (muted or vol <= 0.01) else max(1, int(round(vol * 3)))
+        self._speaker(surface, r.centerx - 1, r.centery - 2, waves, False,
+                      (236, 238, 245))
+        # alt kenarda seviye cubugu (0-1 dolu)
+        bar = pygame.Rect(r.left + 7, r.bottom - 8, r.width - 14, 3)
+        pygame.draw.rect(surface, (70, 74, 88), bar, border_radius=2)
+        fillw = int(bar.width * (0 if muted else vol))
+        if fillw > 0:
+            pygame.draw.rect(surface, (232, 180, 80),
+                             (bar.x, bar.y, fillw, bar.height), border_radius=2)
+        # '-' rozeti (sag ust)
+        pygame.draw.line(surface, (236, 238, 245), (r.right - 13, r.top + 9),
+                         (r.right - 6, r.top + 9), 2)
+
+        # 2) SES KAPATMA butonu: mute durumunda kirmizi cizgi
+        self._panel(surface, self.mute_btn, mp)
+        r = self.mute_btn
+        self._speaker(surface, r.centerx - 1, r.centery, 0 if muted else 3, muted,
+                      (236, 238, 245) if not muted else (236, 200, 200))
+
+
 def draw_vertical_gradient(surface, rect, top_color, bottom_color):
     """Dikey degrade arka plan cizer."""
     x, y, w, h = rect
